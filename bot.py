@@ -14,13 +14,33 @@ STATE = Path('posted_videos.json')
 TOKEN = os.environ['TELEGRAM_BOT_TOKEN'].strip()
 CHAT = os.environ.get('TELEGRAM_CHAT_ID', '@CabareteVibes').strip()
 REPLAY = os.environ.get('REPLAY_RECENT', 'false').lower() == 'true'
-NS = {'atom': 'http://www.w3.org/2005/Atom', 'yt': 'http://www.youtube.com/xml/schemas/2015', 'media': 'http://search.yahoo.com/mrss/'}
+NS = {
+    'atom': 'http://www.w3.org/2005/Atom',
+    'yt': 'http://www.youtube.com/xml/schemas/2015',
+    'media': 'http://search.yahoo.com/mrss/',
+}
+
+
+def fetch_feed_xml():
+    req = urllib.request.Request(
+        FEED,
+        headers={'User-Agent': 'CabareteVibesBot/2.0'},
+    )
+
+    for delay in (5, 15, 30, None):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                return ET.fromstring(response.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (500, 502, 503, 504) or delay is None:
+                raise
+            exc.close()
+            print(f'YouTube RSS returned HTTP {exc.code}; retrying in {delay}s', flush=True)
+            time.sleep(delay)
 
 
 def get_feed():
-    req = urllib.request.Request(FEED, headers={'User-Agent': 'CabareteVibesBot/2.0'})
-    with urllib.request.urlopen(req, timeout=30) as response:
-        root = ET.fromstring(response.read())
+    root = fetch_feed_xml()
     videos = []
     for entry in root.findall('atom:entry', NS):
         vid = entry.findtext('yt:videoId', namespaces=NS)
@@ -55,6 +75,7 @@ def send(vid, title, description, thumbnail):
     link = f'https://www.youtube.com/watch?v={vid}'
     header = f'🎶 {title.strip()}'
     footer = f'\n\n▶️ {link}'
+
     # Keep Telegram posts short and remove promotional hashtag lines.
     cleaned = []
     for line in description.splitlines():
@@ -67,13 +88,16 @@ def send(vid, title, description, thumbnail):
             continue
         cleaned.append(line)
     short_description = ' '.join(cleaned).strip()
+
     # Avoid repeating the video's title at the beginning of its description.
     if short_description.casefold().startswith(title.strip().casefold()):
         short_description = short_description[len(title.strip()):].lstrip(' -–—:|').strip()
+
     limit = min(250, max(0, 1024 - len(header) - len(footer) - 2))
     excerpt = short_description[:limit].rstrip()
     if len(short_description) > limit and excerpt:
         excerpt = excerpt.rstrip(' .,;:') + '…'
+
     caption = header + ('\n\n' + excerpt if excerpt else '') + footer
     try:
         telegram('sendPhoto', {'chat_id': CHAT, 'photo': thumbnail, 'caption': caption})
@@ -81,7 +105,14 @@ def send(vid, title, description, thumbnail):
         # If a thumbnail is unavailable, do not lose the post.
         print(f'Photo failed for {vid}; falling back to text: {exc}')
         text = caption[:4096]
-        telegram('sendMessage', {'chat_id': CHAT, 'text': text, 'link_preview_options': json.dumps({'is_disabled': True})})
+        telegram(
+            'sendMessage',
+            {
+                'chat_id': CHAT,
+                'text': text,
+                'link_preview_options': json.dumps({'is_disabled': True}),
+            },
+        )
 
 
 def main():
@@ -89,6 +120,7 @@ def main():
     videos = get_feed()
     if not videos:
         raise RuntimeError('No videos returned by RSS feed')
+
     selected = videos[-15:] if REPLAY or not STATE.exists() else videos
     count = 0
     for _, vid, title, description, thumbnail in selected:
@@ -100,6 +132,7 @@ def main():
         count += 1
         print(f'Published {vid}: {title} ({len(description)} description chars)')
         time.sleep(30)
+
     print(f'Done; published: {count}; replay mode: {REPLAY}')
 
 
